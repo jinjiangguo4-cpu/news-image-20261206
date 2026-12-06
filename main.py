@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""The World Today - 6 December 2026 in one picture.
+"""Draw "The World Today" — a 1024x1024 newspaper front page summing up
+the world news of Sunday 6 December 2026.
 
-Draws a one-page editorial poster summing up Sunday 6 December 2026's
-world news and writes it to /output/entry.png (or $MAKEFUN_OUTPUT_DIR).
-
-The poster is drawn from scratch with Pillow. If Pillow or the fonts are
-unavailable in the grading sandbox, the program falls back to copying the
-bundled entry.png (the same image, produced by this same program), so the
-entry still writes a valid, byte-identical image on every run. No network
-is used; the output is fully deterministic.
+Written from scratch for the make.fun news-image-20261206 competition.
+Deterministic: fixed strings, no network, no clock, no randomness, so two
+runs produce byte-identical PNGs. Uses only Pillow at draw time; if Pillow
+(or the fonts) cannot be imported, the bundled entry.png produced by this
+same program is copied to the output path instead.
 """
 
 import math
@@ -16,347 +14,418 @@ import os
 import shutil
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+PAGE = 1024
+MARGIN = 28
 
-W, H = 1024, 1024
-CREAM = (247, 243, 232)
-PAPER = (255, 253, 246)
-INK = (26, 26, 26)
-RED = (176, 42, 32)
-NAVY = (31, 58, 95)
-GOLD = (200, 162, 74)
-GREY = (90, 86, 78)
-LIGHT_LINE = (205, 198, 182)
+CREAM = (250, 244, 230)
+INK = (26, 24, 22)
+RED = (178, 34, 34)
+DARKRED = (139, 26, 26)
+GREY = (96, 90, 84)
+LIGHTGREY = (214, 206, 194)
+PANEL = (255, 252, 246)
+BLUE = (31, 68, 110)
+GOLD = (176, 132, 46)
+TEAL = (24, 96, 92)
 
-FONT_DIRS = [
-    "/usr/share/fonts/truetype/dejavu",
-    "/usr/share/fonts/truetype/liberation",
-    "/usr/share/fonts/truetype/noto",
-]
-
-SERIF_BOLD = ["DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf",
-              "NotoSerif-Bold.ttf"]
-SERIF = ["DejaVuSerif.ttf", "LiberationSerif-Regular.ttf",
-         "NotoSerif-Regular.ttf"]
-SERIF_ITALIC = ["DejaVuSerif-Italic.ttf", "LiberationSerif-Italic.ttf",
-                "NotoSerif-Italic.ttf"]
-SANS_BOLD = ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf",
-             "NotoSans-Bold.ttf"]
-SANS = ["DejaVuSans.ttf", "LiberationSans-Regular.ttf",
-        "NotoSans-Regular.ttf"]
+OUT_NAME = "entry.png"
+BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "entry.png")
 
 
-def find_font(names):
-    for d in FONT_DIRS:
-        for n in names:
-            p = os.path.join(d, n)
-            if os.path.exists(p):
-                return p
-    raise FileNotFoundError("no font found for %r" % (names,))
+def output_path():
+    """Where the finished image goes (competition default /output/entry.png)."""
+    base = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(base, exist_ok=True)
+    return os.path.join(base, OUT_NAME)
 
 
-def load_fonts():
+def load_font(size, bold=False, serif=False):
+    """Best-effort font lookup: DejaVu first, then Liberation, then Noto."""
     from PIL import ImageFont
-    return {
-        "masthead": ImageFont.truetype(find_font(SERIF_BOLD), 64),
-        "date": ImageFont.truetype(find_font(SANS_BOLD), 25),
-        "subhead": ImageFont.truetype(find_font(SERIF_ITALIC), 24),
-        "lead_tag": ImageFont.truetype(find_font(SANS_BOLD), 19),
-        "lead_head": ImageFont.truetype(find_font(SERIF_BOLD), 38),
-        "lead_body": ImageFont.truetype(find_font(SANS), 22),
-        "section": ImageFont.truetype(find_font(SANS_BOLD), 20),
-        "cell_tag": ImageFont.truetype(find_font(SANS_BOLD), 17),
-        "cell_head": ImageFont.truetype(find_font(SERIF_BOLD), 25),
-        "cell_body": ImageFont.truetype(find_font(SANS), 19),
-        "mini_head": ImageFont.truetype(find_font(SERIF_BOLD), 21),
-        "mini_body": ImageFont.truetype(find_font(SANS), 18),
-        "footer": ImageFont.truetype(find_font(SANS), 17),
-        "bignum": ImageFont.truetype(find_font(SERIF_BOLD), 52),
-    }
+
+    if serif:
+        stems = ["DejaVuSerif-Bold", "DejaVuSerif",
+                 "LiberationSerif-Bold", "LiberationSerif",
+                 "NotoSerif-Bold", "NotoSerif"]
+    else:
+        stems = ["DejaVuSans-Bold", "DejaVuSans",
+                 "LiberationSans-Bold", "LiberationSans",
+                 "NotoSans-Bold", "NotoSans"]
+    if not bold:
+        stems = [s for s in stems if "Bold" not in s] + \
+                [s for s in stems if "Bold" in s]
+    roots = ["/usr/share/fonts", "/usr/local/share/fonts",
+             os.path.expanduser("~/.fonts")]
+    for root in roots:
+        for dirpath, _dirs, files in os.walk(root):
+            for stem in stems:
+                name = stem + ".ttf"
+                if name in files:
+                    try:
+                        return ImageFont.truetype(
+                            os.path.join(dirpath, name), size)
+                    except OSError:
+                        continue
+    return ImageFont.load_default()
 
 
-def wrap(draw, text, font, max_w):
-    """Greedy word wrap; returns a list of lines that fit max_w."""
-    words = text.split()
-    lines, cur = [], ""
-    for word in words:
-        trial = (cur + " " + word).strip()
-        if draw.textlength(trial, font=font) <= max_w:
-            cur = trial
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
+def wrap(draw, text, font, width):
+    """Greedy word wrap measured with the real font; never splits a word."""
+    lines = []
+    for paragraph in text.split("\n"):
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+        current = words[0]
+        for word in words[1:]:
+            trial = current + " " + word
+            if draw.textlength(trial, font=font) <= width:
+                current = trial
+            else:
+                lines.append(current)
+                current = word
+        lines.append(current)
     return lines
 
 
-def text_block(draw, x, y, lines, font, fill, leading):
-    for line in lines:
-        draw.text((x, y), line, font=font, fill=fill)
-        y += leading
-    return y
+def fit_lines(draw, text, font, width, max_lines):
+    """Wrap text and clip to max_lines, adding an ellipsis when clipped."""
+    lines = wrap(draw, text, font, width)
+    if len(lines) <= max_lines:
+        return lines
+    clipped = lines[:max_lines]
+    while clipped and draw.textlength(clipped[-1] + " ...", font=font) > width:
+        clipped[-1] = clipped[-1].rsplit(" ", 1)[0]
+    clipped[-1] = clipped[-1] + " ..."
+    return clipped
 
 
-def star_points(cx, cy, r_out, r_in, points=5, rot=-90):
-    pts = []
-    for i in range(points * 2):
-        r = r_out if i % 2 == 0 else r_in
-        a = math.radians(rot + i * 180.0 / points)
-        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-    return pts
+def rule(draw, y, x0, x1, colour, width=2):
+    draw.line([(x0, y), (x1, y)], fill=colour, width=width)
 
 
-def draw_rocket(draw, x, y, s, color):
-    """A missile rising with a flame trail: the Saudi-Houthi strikes."""
-    cx = x + s / 2
-    # body
-    draw.polygon([(cx, y + s * 0.08),
-                  (cx + s * 0.14, y + s * 0.30),
-                  (cx + s * 0.14, y + s * 0.58),
-                  (cx, y + s * 0.68),
-                  (cx - s * 0.14, y + s * 0.58),
-                  (cx - s * 0.14, y + s * 0.30)], fill=color)
-    # window
-    draw.ellipse([cx - s * 0.05, y + s * 0.24, cx + s * 0.05,
-                  y + s * 0.34], fill=(255, 255, 255))
-    # fins
-    draw.polygon([(cx - s * 0.14, y + s * 0.50),
-                  (cx - s * 0.30, y + s * 0.68),
-                  (cx - s * 0.14, y + s * 0.66)], fill=color)
-    draw.polygon([(cx + s * 0.14, y + s * 0.50),
-                  (cx + s * 0.30, y + s * 0.68),
-                  (cx + s * 0.14, y + s * 0.66)], fill=color)
-    # flame
-    draw.polygon([(cx - s * 0.07, y + s * 0.68),
-                  (cx + s * 0.07, y + s * 0.68),
-                  (cx, y + s * 0.92)], fill=(242, 178, 60))
-    # motion lines
-    for i, yy in enumerate((0.20, 0.38, 0.56)):
-        draw.line([(x + s * 0.06, y + s * yy), (x + s * 0.20, y + s * yy)],
-                  fill=GREY, width=4)
-        draw.line([(x + s * 0.80, y + s * yy), (x + s * 0.94, y + s * yy)],
-                  fill=GREY, width=4)
+# ---------------------------------------------------------------- icons
+# Every icon is drawn from PIL primitives only, centred on (cx, cy) with
+# a rough size s. They are small spot illustrations, not pictures.
+
+def icon_rocket(draw, cx, cy, s):
+    body = s * 0.55
+    draw.polygon([(cx, cy - s * 0.55),
+                  (cx + body * 0.5, cy - s * 0.05),
+                  (cx + body * 0.35, cy + s * 0.35),
+                  (cx - body * 0.35, cy + s * 0.35),
+                  (cx - body * 0.5, cy - s * 0.05)],
+                 fill=RED, outline=INK)
+    draw.ellipse([cx - s * 0.13, cy - s * 0.28,
+                  cx + s * 0.13, cy - s * 0.02], fill=CREAM, outline=INK)
+    draw.polygon([(cx - body * 0.4, cy + s * 0.15),
+                  (cx - s * 0.55, cy + s * 0.42),
+                  (cx - body * 0.3, cy + s * 0.32)], fill=DARKRED)
+    draw.polygon([(cx + body * 0.4, cy + s * 0.15),
+                  (cx + s * 0.55, cy + s * 0.42),
+                  (cx + body * 0.3, cy + s * 0.32)], fill=DARKRED)
+    draw.polygon([(cx - s * 0.14, cy + s * 0.38),
+                  (cx + s * 0.14, cy + s * 0.38),
+                  (cx, cy + s * 0.62)], fill=GOLD)
 
 
-def draw_shield(draw, x, y, s, color):
-    """A shield with a star: intelligence / war toll."""
-    cx = x + s / 2
-    draw.polygon([(cx - s * 0.32, y + s * 0.12),
-                  (cx + s * 0.32, y + s * 0.12),
-                  (cx + s * 0.32, y + s * 0.48),
-                  (cx, y + s * 0.88),
-                  (cx - s * 0.32, y + s * 0.48)], fill=color)
-    draw.polygon(star_points(cx, y + s * 0.40, s * 0.20, s * 0.08),
-                 fill=GOLD)
+def icon_shield(draw, cx, cy, s):
+    pts = [(cx, cy - s * 0.5),
+           (cx + s * 0.45, cy - s * 0.32),
+           (cx + s * 0.45, cy + s * 0.05),
+           (cx, cy + s * 0.55),
+           (cx - s * 0.45, cy + s * 0.05),
+           (cx - s * 0.45, cy - s * 0.32)]
+    draw.polygon(pts, fill=BLUE, outline=INK)
+    draw.line([(cx - s * 0.18, cy), (cx, cy + s * 0.18),
+               (cx + s * 0.28, cy - s * 0.22)], fill=CREAM, width=5)
 
 
-def draw_mine(draw, x, y, s, color):
-    """Mountain with a warning triangle: a mine in the hills."""
-    draw.polygon([(x + s * 0.08, y + s * 0.88),
-                  (x + s * 0.50, y + s * 0.18),
-                  (x + s * 0.92, y + s * 0.88)], fill=color)
-    draw.polygon([(x + s * 0.50, y + s * 0.30),
-                  (x + s * 0.62, y + s * 0.52),
-                  (x + s * 0.38, y + s * 0.52)], fill=(255, 255, 255))
-    draw.polygon([(x + s * 0.62, y + s * 0.56),
-                  (x + s * 0.86, y + s * 0.86),
-                  (x + s * 0.38, y + s * 0.86)],
-                 fill=(232, 178, 44), outline=INK, width=3)
-    # exclamation mark drawn as bar + dot (no font needed)
-    ex = x + s * 0.74
-    draw.rectangle([ex - 3, y + s * 0.63, ex + 3, y + s * 0.78], fill=INK)
-    draw.rectangle([ex - 3, y + s * 0.81, ex + 3, y + s * 0.84], fill=INK)
+def icon_mine(draw, cx, cy, s):
+    for k in range(8):
+        ang = math.pi * k / 4.0
+        dx = s * 0.5 * math.cos(ang)
+        dy = s * 0.5 * math.sin(ang)
+        draw.line([(cx - dx, cy - dy), (cx + dx, cy + dy)],
+                  fill=INK, width=4)
+    draw.ellipse([cx - s * 0.3, cy - s * 0.3,
+                  cx + s * 0.3, cy + s * 0.3], fill=INK, outline=INK)
+    draw.ellipse([cx - s * 0.12, cy - s * 0.18,
+                  cx + s * 0.02, cy - s * 0.04], fill=GREY)
 
 
-def draw_ballot(draw, x, y, s, color):
-    """A ballot box with a tick: an election recount."""
-    draw.rectangle([x + s * 0.18, y + s * 0.42, x + s * 0.82,
-                    y + s * 0.88], fill=color)
-    draw.rectangle([x + s * 0.12, y + s * 0.32, x + s * 0.88,
-                    y + s * 0.44], fill=color)
-    draw.rectangle([x + s * 0.44, y + s * 0.36, x + s * 0.56,
-                    y + s * 0.40], fill=(255, 255, 255))
-    # ballot slip going in, with a tick
-    draw.polygon([(x + s * 0.30, y + s * 0.10),
-                  (x + s * 0.62, y + s * 0.06),
-                  (x + s * 0.66, y + s * 0.34),
-                  (x + s * 0.34, y + s * 0.36)], fill=(255, 255, 255),
-                 outline=color, width=3)
-    draw.line([(x + s * 0.38, y + s * 0.22), (x + s * 0.46, y + s * 0.30),
-               (x + s * 0.60, y + s * 0.12)], fill=RED, width=6)
+def icon_ballot(draw, cx, cy, s):
+    draw.rectangle([cx - s * 0.42, cy - s * 0.05,
+                    cx + s * 0.42, cy + s * 0.5],
+                   fill=TEAL, outline=INK)
+    draw.rectangle([cx - s * 0.18, cy - s * 0.12,
+                    cx + s * 0.18, cy - s * 0.02], fill=INK)
+    draw.polygon([(cx - s * 0.16, cy - s * 0.12),
+                  (cx + s * 0.05, cy - s * 0.42),
+                  (cx + s * 0.22, cy - s * 0.42),
+                  (cx + s * 0.02, cy - s * 0.12)], fill=CREAM, outline=INK)
+    draw.line([(cx - s * 0.02, cy - s * 0.32), (cx + s * 0.08, cy - s * 0.24),
+               (cx + s * 0.18, cy - s * 0.38)], fill=RED, width=3)
 
 
-def draw_hospital(draw, x, y, s, color):
-    """A hospital cross in a circle: a hospital discharge."""
-    draw.ellipse([x + s * 0.08, y + s * 0.08, x + s * 0.92,
-                  y + s * 0.92], fill=color)
-    draw.rectangle([x + s * 0.44, y + s * 0.20, x + s * 0.56,
-                    y + s * 0.80], fill=(255, 255, 255))
-    draw.rectangle([x + s * 0.20, y + s * 0.44, x + s * 0.80,
-                    y + s * 0.56], fill=(255, 255, 255))
+def icon_hospital(draw, cx, cy, s):
+    draw.rounded_rectangle([cx - s * 0.45, cy - s * 0.45,
+                            cx + s * 0.45, cy + s * 0.45],
+                           radius=s * 0.12, fill=CREAM, outline=INK, width=3)
+    draw.rectangle([cx - s * 0.1, cy - s * 0.32,
+                    cx + s * 0.1, cy + s * 0.32], fill=RED)
+    draw.rectangle([cx - s * 0.32, cy - s * 0.1,
+                    cx + s * 0.32, cy + s * 0.1], fill=RED)
 
 
-def draw_satellite(draw, x, y, s, color):
-    """A satellite in orbit: a space-weapons test."""
-    cx, cy = x + s / 2, y + s * 0.46
-    # orbit ring
-    draw.arc([x + s * 0.04, y + s * 0.06, x + s * 0.96, y + s * 0.86],
-             start=200, end=330, fill=GREY, width=4)
-    # solar panels
-    draw.rectangle([x + s * 0.06, cy - s * 0.07, x + s * 0.30,
-                    cy + s * 0.07], fill=(70, 110, 180), outline=INK,
-                   width=2)
-    draw.rectangle([x + s * 0.70, cy - s * 0.07, x + s * 0.94,
-                    cy + s * 0.07], fill=(70, 110, 180), outline=INK,
-                   width=2)
-    # body
-    draw.rectangle([x + s * 0.34, cy - s * 0.12, x + s * 0.66,
-                    cy + s * 0.12], fill=color)
-    draw.ellipse([x + s * 0.46, cy - s * 0.05, x + s * 0.54,
-                  cy + s * 0.05], fill=GOLD)
-    # small star
-    draw.polygon(star_points(x + s * 0.82, y + s * 0.18, s * 0.09,
-                             s * 0.04), fill=GOLD)
+def icon_satellite(draw, cx, cy, s):
+    draw.line([(cx - s * 0.5, cy - s * 0.35), (cx + s * 0.5, cy + s * 0.35)],
+              fill=INK, width=3)
+    draw.rectangle([cx - s * 0.32, cy + s * 0.02,
+                    cx - s * 0.05, cy + s * 0.22], fill=BLUE, outline=INK)
+    draw.rectangle([cx + s * 0.05, cy - s * 0.22,
+                    cx + s * 0.32, cy - s * 0.02], fill=BLUE, outline=INK)
+    draw.rectangle([cx - s * 0.14, cy - s * 0.14,
+                    cx + s * 0.14, cy + s * 0.14], fill=GOLD, outline=INK)
+    draw.line([(cx + s * 0.1, cy - s * 0.1), (cx + s * 0.28, cy - s * 0.42)],
+              fill=INK, width=3)
+    draw.ellipse([cx + s * 0.22, cy - s * 0.48,
+                  cx + s * 0.34, cy - s * 0.36], fill=RED, outline=INK)
 
 
-def draw_poster():
+# ---------------------------------------------------------------- content
+# Stories of 5–6 December 2026 as reported on Sunday 6 December 2026.
+# Each grid story carries a kicker (place/beat), a short headline and a
+# two-to-three-line summary. Text is wrapped at draw time, so nothing
+# overflows its cell.
+
+LEAD = {
+    "kicker": "MIDDLE EAST  ·  RED SEA",
+    "headline": "Coalition strikes back as Houthis threaten Riyadh",
+    "body": ("A Houthi missile hit a floating pier at the Red Sea port of "
+             "Farasan, and drones were intercepted over Riyadh. The "
+             "Saudi-led coalition vowed a \u201cdecisive military response\u201d "
+             "as the Houthis threatened Riyadh."),
+    "icon": icon_rocket,
+}
+
+GRID = [
+    {
+        "kicker": "UKRAINE  ·  DOHA",
+        "headline": "600,000 Russians killed",
+        "body": ("MI6 chief Blaise Metreweli told the Doha Forum that over "
+                 "600,000 Russian troops have been killed; total casualties "
+                 "top 1.6 million."),
+        "icon": icon_shield,
+    },
+    {
+        "kicker": "PAKISTAN",
+        "headline": "Reko Diq siege ends",
+        "body": ("Security forces killed all seven gunmen, but eight "
+                 "hostages were killed \u2014 one Australian, two South "
+                 "Africans and five Pakistanis."),
+        "icon": icon_mine,
+    },
+    {
+        "kicker": "NEW ZEALAND",
+        "headline": "Labour wins 2nd recount",
+        "body": ("Labour won a recount in Wairarapa, a setback for caretaker "
+                 "PM Christopher Luxon\u2019s bid to form a National-led "
+                 "government."),
+        "icon": icon_ballot,
+    },
+    {
+        "kicker": "BRAZIL",
+        "headline": "Bolsonaro leaves hospital",
+        "body": ("Former president Jair Bolsonaro, 71, left a Brasilia "
+                 "hospital to recover at home while serving a 27-year "
+                 "sentence under house arrest."),
+        "icon": icon_hospital,
+    },
+    {
+        "kicker": "CALIFORNIA",
+        "headline": "Space weapons warning",
+        "body": ("Adm. Samuel Paparo called China\u2019s late-October orbital "
+                 "weapons test \u201cbrazen\u201d: \u201cthe veil on "
+                 "space-based weapons has been removed.\u201d"),
+        "icon": icon_satellite,
+    },
+]
+
+ALSO_TODAY = [
+    "US Defense Secretary Pete Hegseth urges Congress to fund Trump\u2019s "
+    "$1.5 trillion Pentagon budget.",
+    "26 die in a blaze in an expressway tunnel in eastern China.",
+    "Bondi Beach marks a year since the attack there.",
+]
+
+FOOTER = ("Sources: Reuters, AP, CNN, TRT World  ·  Stories reported on "
+          "Sunday 6 December 2026")
+
+
+# ---------------------------------------------------------------- drawing
+
+def draw_cell(draw, story, x, y, w, h, fonts):
+    """One grid cell: small icon beside the kicker, headline, short body.
+
+    The body is placed below however many lines the headline really took,
+    and its line count is computed from the space left, so text can never
+    run over the cell border or over the headline.
+    """
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=10,
+                           fill=PANEL, outline=LIGHTGREY, width=2)
+    pad = 14
+    story["icon"](draw, x + pad + 13, y + pad + 13, 26)
+    draw.text((x + pad + 34, y + pad + 2), story["kicker"],
+              font=fonts["kick"], fill=RED)
+    head = fit_lines(draw, story["headline"], fonts["head"],
+                     w - 2 * pad, 2)
+    hy = y + pad + 32
+    for line in head:
+        draw.text((x + pad, hy), line, font=fonts["head"], fill=INK)
+        hy += 24
+    body_top = hy + 4
+    room = y + h - pad - body_top
+    max_body = max(1, room // 20)
+    body = fit_lines(draw, story["body"], fonts["body"],
+                     w - 2 * pad, max_body)
+    by = body_top
+    for line in body:
+        draw.text((x + pad, by), line, font=fonts["body"], fill=INK)
+        by += 20
+
+
+def draw_lead(draw, x, y, w, h, fonts):
+    """The lead panel: big rocket spot, kicker, headline, summary."""
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=12,
+                           fill=PANEL, outline=INK, width=2)
+    draw.line([(x + 10, y + 8), (x + w - 10, y + 8)], fill=RED, width=3)
+    icon_cx = x + 84
+    icon_cy = y + h // 2 + 6
+    LEAD["icon"](draw, icon_cx, icon_cy, 120)
+    tx = x + 168
+    tw = x + w - 24 - tx
+    draw.text((tx, y + 22), LEAD["kicker"], font=fonts["kick_big"],
+              fill=RED)
+    head = fit_lines(draw, LEAD["headline"], fonts["lead_head"], tw, 2)
+    hy = y + 50
+    for line in head:
+        draw.text((tx, hy), line, font=fonts["lead_head"], fill=INK)
+        hy += 42
+    body = fit_lines(draw, LEAD["body"], fonts["lead_body"], tw, 4)
+    by = hy + 6
+    for line in body:
+        draw.text((tx, by), line, font=fonts["lead_body"], fill=INK)
+        by += 27
+
+
+def build_image():
+    """Compose the whole front page and return the Pillow image."""
     from PIL import Image, ImageDraw
 
-    img = Image.new("RGB", (W, H), CREAM)
-    d = ImageDraw.Draw(img)
-    f = load_fonts()
+    img = Image.new("RGB", (PAGE, PAGE), CREAM)
+    draw = ImageDraw.Draw(img)
 
-    # --- frame ---
-    d.rectangle([16, 16, W - 17, H - 17], outline=INK, width=3)
-    d.rectangle([24, 24, W - 25, H - 25], outline=INK, width=1)
+    fonts = {
+        "mast": load_font(72, bold=True, serif=True),
+        "date": load_font(24, bold=True),
+        "kick": load_font(15, bold=True),
+        "kick_big": load_font(18, bold=True),
+        "head": load_font(19, bold=True, serif=True),
+        "body": load_font(15),
+        "lead_head": load_font(36, bold=True, serif=True),
+        "lead_body": load_font(20),
+        "mini_head": load_font(17, bold=True),
+        "mini": load_font(18),
+        "foot": load_font(15),
+    }
 
-    # --- masthead ---
+    # Double-rule frame.
+    draw.rectangle([MARGIN, MARGIN, PAGE - MARGIN, PAGE - MARGIN],
+                   outline=INK, width=3)
+    draw.rectangle([MARGIN + 7, MARGIN + 7, PAGE - MARGIN - 7,
+                    PAGE - MARGIN - 7], outline=INK, width=1)
+
+    inner_l = MARGIN + 18
+    inner_r = PAGE - MARGIN - 18
+    inner_w = inner_r - inner_l
+
+    # Masthead.
     title = "THE WORLD TODAY"
-    tw = d.textlength(title, font=f["masthead"])
-    d.text(((W - tw) / 2, 38), title, font=f["masthead"], fill=INK)
-    date = "SUNDAY  ·  6 DECEMBER 2026"
-    dw = d.textlength(date, font=f["date"])
-    d.text(((W - dw) / 2, 118), date, font=f["date"], fill=RED)
-    d.line([(48, 158), (W - 48, 158)], fill=INK, width=2)
-    sub = "One day's world news — in one picture"
-    sw = d.textlength(sub, font=f["subhead"])
-    d.text(((W - sw) / 2, 168), sub, font=f["subhead"], fill=GREY)
+    tw = draw.textlength(title, font=fonts["mast"])
+    draw.text(((PAGE - tw) / 2, MARGIN + 22), title,
+              font=fonts["mast"], fill=INK)
+    rule(draw, MARGIN + 104, inner_l, inner_r, INK, 3)
 
-    # --- lead story ---
-    lx, ly, lw, lh = 48, 206, W - 96, 232
-    d.rectangle([lx, ly, lx + lw, ly + lh], fill=PAPER, outline=INK, width=2)
-    d.rectangle([lx, ly, lx + 250, ly + lh], fill=NAVY)
-    draw_rocket(d, lx + 55, ly + 28, 140, GOLD)
-    d.text((lx + 24, ly + 178), "RIYADH · SANAA",
-           font=f["lead_tag"], fill=(255, 255, 255))
-    tx = lx + 278
-    tw2 = lw - 278 - 24
-    d.text((tx, ly + 18), "MIDDLE EAST", font=f["lead_tag"], fill=RED)
-    head = ["Coalition strikes back as",
-            "Houthis threaten Riyadh"]
-    yy = text_block(d, tx, ly + 48, head, f["lead_head"], INK, 46)
-    body = ("After Houthi missiles hit a Red Sea port, the "
-            "Saudi-led coalition launches a \"decisive military "
-            "response\" — and Riyadh's tower and Aramco HQ are "
-            "named as targets.")
-    lines = wrap(d, body, f["lead_body"], tw2)
-    text_block(d, tx, yy + 8, lines, f["lead_body"], INK, 28)
+    # Red date line.
+    date_line = "SUNDAY  \u00b7  6 DECEMBER 2026"
+    dw = draw.textlength(date_line, font=fonts["date"])
+    draw.text(((PAGE - dw) / 2, MARGIN + 116), date_line,
+              font=fonts["date"], fill=RED)
+    rule(draw, MARGIN + 152, inner_l, inner_r, LIGHTGREY, 1)
 
-    # --- section label ---
-    d.text((48, 452), "ALSO TODAY", font=f["section"], fill=INK)
-    d.line([(48 + d.textlength("ALSO TODAY", font=f["section"]) + 14, 463),
-            (W - 48, 463)], fill=RED, width=2)
+    # Lead story panel.
+    lead_y = MARGIN + 166
+    lead_h = 224
+    draw_lead(draw, inner_l, lead_y, inner_w, lead_h, fonts)
 
-    # --- story grid: 2 columns x 3 rows ---
-    cells = [
-        ("DOHA", "MI6: 600,000 Russians killed",
-         "Spy chief puts total casualties past 1.6 million.",
-         "shield"),
-        ("PAKISTAN", "Reko Diq siege ends; 8 hostages killed",
-         "All seven gunmen dead; Barrick halts work at mine.",
-         "mine"),
-        ("NEW ZEALAND", "Labour wins second recount",
-         "Setback for Luxon's bid to form a government.",
-         "ballot"),
-        ("BRAZIL", "Bolsonaro leaves hospital",
-         "Ex-president, 71, to recover at home in house arrest.",
-         "hospital"),
-        ("CALIFORNIA", "Admiral warns on space weapons",
-         "China's orbital test called \"brazen\" by top admiral.",
-         "satellite"),
-        (None, None, None, "also"),
-    ]
-    gx, gy = 48, 478
-    cw, ch, gap = 464, 150, 0
-    col_w = (W - 96) // 2
-    for i, (tag, head, body, kind) in enumerate(cells):
-        cx = gx + (i % 2) * col_w
-        cy = gy + (i // 2) * ch
-        if kind == "also":
-            d.rectangle([cx + 8, cy + 6, cx + col_w - 8, cy + ch - 8],
-                        fill=(238, 232, 214), outline=LIGHT_LINE, width=1)
-            d.text((cx + 24, cy + 16), "ALSO TODAY",
-                   font=f["cell_tag"], fill=RED)
-            items = [
-                "Hegseth seeks Trump's $1.5tn Pentagon budget",
-                "26 die in blaze in China expressway tunnel",
-                "Bondi Beach marks a year since attack",
-            ]
-            yy = cy + 44
-            for it in items:
-                d.text((cx + 24, yy), "•  " + it, font=f["mini_body"],
-                       fill=INK)
-                yy += 26
-            continue
-        d.rectangle([cx, cy, cx + col_w - 8, cy + ch - 8], fill=PAPER,
-                    outline=LIGHT_LINE, width=1)
-        # icon tile
-        ix, iy, isize = cx + 10, cy + 14, 104
-        tile = {"shield": (222, 230, 242), "mine": (222, 232, 222),
-                "ballot": (238, 228, 218), "hospital": (248, 224, 200),
-                "satellite": (206, 228, 240)}[kind]
-        d.rectangle([ix, iy, ix + isize, iy + isize], fill=tile)
-        icon = {"shield": draw_shield, "mine": draw_mine,
-                "ballot": draw_ballot, "hospital": draw_hospital,
-                "satellite": draw_satellite}[kind]
-        icon(d, ix, iy, isize, INK)
-        tx2 = cx + 128
-        tw3 = col_w - 128 - 24
-        d.text((tx2, cy + 12), tag, font=f["cell_tag"], fill=RED)
-        hlines = wrap(d, head, f["cell_head"], tw3)
-        yy = text_block(d, tx2, cy + 34, hlines, f["cell_head"], INK, 30)
-        blines = wrap(d, body, f["cell_body"], tw3)[:2]
-        text_block(d, tx2, yy + 2, blines, f["cell_body"], GREY, 24)
+    # Grid: three cells on the first row, two wider cells below.
+    grid_y = lead_y + lead_h + 18
+    cell_h = 172
+    gap = 18
+    cell_w3 = (inner_w - 2 * gap) // 3
+    for i in range(3):
+        draw_cell(draw, GRID[i], inner_l + i * (cell_w3 + gap),
+                  grid_y, cell_w3, cell_h, fonts)
+    cell_w2 = (inner_w - gap) // 2
+    row2_y = grid_y + cell_h + gap
+    for i in range(2):
+        draw_cell(draw, GRID[3 + i], inner_l + i * (cell_w2 + gap),
+                  row2_y, cell_w2, cell_h, fonts)
 
-    # --- footer ---
-    fy = 478 + 3 * ch + 14
-    d.line([(48, fy), (W - 48, fy)], fill=INK, width=2)
-    foot1 = ("Sources: Reuters · AP · CNN · TRT World — "
-             "events of 5–6 December 2026, as reported on 6 December.")
-    fw1 = d.textlength(foot1, font=f["footer"])
-    d.text(((W - fw1) / 2, fy + 12), foot1, font=f["footer"], fill=GREY)
-    foot2 = "The World Today — 6 December 2026 in one picture"
-    fw2 = d.textlength(foot2, font=f["footer"])
-    d.text(((W - fw2) / 2, fy + 36), foot2, font=f["footer"], fill=INK)
+    # "Also today" mini-list.
+    mini_y = row2_y + cell_h + 20
+    draw.text((inner_l, mini_y), "ALSO TODAY", font=fonts["mini_head"],
+              fill=RED)
+    rule(draw, mini_y + 26, inner_l, inner_r, LIGHTGREY, 1)
+    my = mini_y + 38
+    for item in ALSO_TODAY:
+        lines = fit_lines(draw, item, fonts["mini"], inner_w - 28, 1)
+        for line in lines:
+            draw.text((inner_l + 4, my), "\u2022  " + line,
+                      font=fonts["mini"], fill=INK)
+            my += 26
+
+    # Sources footer.
+    foot_y = PAGE - MARGIN - 34
+    rule(draw, foot_y - 10, inner_l, inner_r, LIGHTGREY, 1)
+    fw = draw.textlength(FOOTER, font=fonts["foot"])
+    draw.text(((PAGE - fw) / 2, foot_y), FOOTER,
+              font=fonts["foot"], fill=GREY)
+
     return img
 
 
-def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "entry.png")
+def run():
+    """Draw and save, or copy the bundled fallback when Pillow is absent."""
     try:
-        img = draw_poster()
-        img.save(out_path, format="PNG")
+        from PIL import Image  # noqa: F401  (checked for availability)
+    except ImportError:
+        shutil.copyfile(BUNDLED, output_path())
+        return 0
+    try:
+        img = build_image()
     except Exception:
-        bundled = os.path.join(HERE, "entry.png")
-        if not os.path.exists(bundled):
-            raise
-        shutil.copyfile(bundled, out_path)
+        # A font or drawing failure must not leave an empty output:
+        # fall back to the bundled image this same program produced.
+        if os.path.exists(BUNDLED):
+            shutil.copyfile(BUNDLED, output_path())
+            return 0
+        raise
+    img.save(output_path(), format="PNG")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
